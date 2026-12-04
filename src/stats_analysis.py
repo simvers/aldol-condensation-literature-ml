@@ -35,6 +35,13 @@ def partial_corr_xcovar(x, y, covars: list):
     return stats.spearmanr(res_x, res_y)
 
 
+def partial_corr_xcovar_pearson(x, y, covars: list):
+    """Partial Pearson correlation controlling for multiple covariates."""
+    res_x = residuals_xcovar(x, covars)
+    res_y = residuals_xcovar(y, covars)
+    return stats.pearsonr(res_x, res_y)
+
+
 def residuals_ranked(a, covars):
     """Residuals of ranked variable after OLS on ranked covariates."""
     a = stats.rankdata(a)
@@ -55,14 +62,34 @@ def partial_spearman(x, y, covars):
     return stats.pearsonr(res_x, res_y)
 
 
+def drop_zero_variance_covars(df, z):
+    """Drop covariates with zero variance in df (would make the partial-corr covariance matrix singular)."""
+    return [c for c in z if df[c].std() > 0]
+
+
 def pg_partial_spearman(df, x, y, z):
 
+    z = drop_zero_variance_covars(df, z)
     r_pg = pg.partial_corr(
         data=df,
         x=x,
         y=y,
         covar=z,
         method="spearman"
+    )
+
+    return r_pg["r"].iloc[0], r_pg["p_val"].iloc[0]
+
+
+def pg_partial_pearson(df, x, y, z):
+
+    z = drop_zero_variance_covars(df, z)
+    r_pg = pg.partial_corr(
+        data=df,
+        x=x,
+        y=y,
+        covar=z,
+        method="pearson"
     )
 
     return r_pg["r"].iloc[0], r_pg["p_val"].iloc[0]

@@ -23,7 +23,7 @@ import string
 import json
 from matplotlib.colorbar import ColorbarBase
 from matplotlib.lines import Line2D
-from scipy.stats import spearmanr
+from scipy.stats import spearmanr, pearsonr
 from src import stats_analysis
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,7 +57,7 @@ def plot_sty0_n_scatter(fig, gs_cell, data, clusters, palette, show_legend, pane
     sns.scatterplot(ax=ax_joint, data=data, x='STY0', y='n', hue='Cluster_title', hue_order=clusters, palette=palette, alpha=0.6, s=20)
     if reg:
         for i, cluster in enumerate(clusters):
-            sns.regplot(ax=ax_joint, data=data[data['Cluster_title'] == cluster], x='STY0', y='n', color=PALETTE[i], scatter=False, robust=False)
+            sns.regplot(ax=ax_joint, data=data[data['Cluster_title'] == cluster], x='STY0', y='n', color=PALETTE[i], scatter=False, robust=True)
 
     # Legend
     ax_joint.legend()
@@ -211,6 +211,14 @@ if __name__ == "__main__":
     pval_covar = np.empty((len(features), len(clusters)))
     pval_partial_spearman = np.empty((len(features), len(clusters)))
 
+    # Calculate Pearson correlation coefficients (univariate and covariance-controlled)
+    pearsonr_ = np.empty((len(features), len(clusters)))
+    pearsonr_covar = np.empty((len(features), len(clusters)))
+    partial_pearsonr = np.empty((len(features), len(clusters)))
+    pval_pearson = np.empty((len(features), len(clusters)))
+    pval_pearson_covar = np.empty((len(features), len(clusters)))
+    pval_partial_pearson = np.empty((len(features), len(clusters)))
+
     for i, feature in enumerate(features):
         for j, cluster in enumerate(clusters):
 
@@ -222,11 +230,21 @@ if __name__ == "__main__":
             spearmanr_[i, j] = rho
             pval_[i, j] = pval
 
+            # Univariate Pearson r
+            r, pval = pearsonr(
+                x=data.loc[data['Cluster_title'] == cluster, feature].values,
+                y=data.loc[data['Cluster_title'] == cluster, 'n'].values
+            )
+            pearsonr_[i, j] = r
+            pval_pearson[i, j] = pval
+
             # Partial Spearman ρ controlling for STY0 and O_content
             # Skip when feature is itself a covariate (degenerate residuals)
             if feature in ['STY0', 'O_content']:
                 spearmanr_covar[i, j], pval_covar[i, j] = np.nan, np.nan
                 partial_spearmanr[i, j], pval_partial_spearman[i, j] = np.nan, np.nan
+                pearsonr_covar[i, j], pval_pearson_covar[i, j] = np.nan, np.nan
+                partial_pearsonr[i, j], pval_partial_pearson[i, j] = np.nan, np.nan
             else:
                 rho, pval = stats_analysis.partial_corr_xcovar(
                     x=data.loc[data['Cluster_title'] == cluster, feature].values,
@@ -241,6 +259,20 @@ if __name__ == "__main__":
                     x=feature, y='n', z=['STY0', 'O_content']
                 )
                 partial_spearmanr[i, j], pval_partial_spearman[i, j] = rho, pval
+
+                r, pval = stats_analysis.partial_corr_xcovar_pearson(
+                    x=data.loc[data['Cluster_title'] == cluster, feature].values,
+                    y=data.loc[data['Cluster_title'] == cluster, 'n'].values,
+                    covars=[data.loc[data['Cluster_title'] == cluster, 'STY0'].values,
+                            data.loc[data['Cluster_title'] == cluster, 'O_content'].values]
+                )
+                pearsonr_covar[i, j], pval_pearson_covar[i, j] = r, pval
+
+                r, pval = stats_analysis.pg_partial_pearson(
+                    df=data.loc[data['Cluster_title'] == cluster, :],
+                    x=feature, y='n', z=['STY0', 'O_content']
+                )
+                partial_pearsonr[i, j], pval_partial_pearson[i, j] = r, pval
 
     # ------------------------------------------------------------------------------------------------------------------
 
@@ -299,3 +331,60 @@ if __name__ == "__main__":
             text.set_fontweight('bold')
 
     fig.savefig(FIGURE_DIR / 'spearman_plot.svg', dpi=600)
+
+    # ------------------------------------------------------------------------------------------------------------------
+
+    # Plot Pearson r per feature and cluster
+    fig, (ax, cax) = plt.subplots(
+        1, 2,
+        figsize=(5, 3),
+        gridspec_kw={'width_ratios': [20, 1]},
+        constrained_layout=True
+    )
+
+    n = len(features)
+    y = np.arange(n)
+    norm = mcolors.LogNorm(vmin=0.01, vmax=0.2)
+
+    for i, cluster in enumerate(clusters):
+        # Univariate Pearson r (circle)
+        alphas = np.clip(norm(np.nan_to_num(pval_pearson[:, i], nan=1.0)), 0.0, 0.8)
+        rgbas = [mcolors.to_rgba(PALETTE[i], alpha=1-a) for a in alphas]
+        ax.scatter(pearsonr_[:, i], y, color=rgbas, s=80, zorder=3, marker='o', label=cluster)
+
+        # Covariance-controlled Pearson r (triangle)
+        alphas = np.clip(norm(np.nan_to_num(pval_partial_pearson[:, i], nan=1.0)), 0.0, 0.8)
+        rgbas = [mcolors.to_rgba(PALETTE[i], alpha=1-a) for a in alphas]
+        ax.scatter(partial_pearsonr[:, i], y, color=rgbas, s=80, zorder=3, marker='^')
+
+    ax.set_yticks(y)
+    ax.set_yticklabels([feature_labels.get(feature, '').split(' /')[0] for feature in features])
+    ax.set_xlim(-1.0, 1.0)
+    ax.set_xlabel('Pearson r')
+    ax.axvline(0, color='k', linewidth=2.0, linestyle='--', zorder=2)
+
+    # Colorbar (p-value)
+    grey_cmap = mcolors.LinearSegmentedColormap.from_list('pval_grey', ['#5A5A5A', '#F1EFE8'])
+
+    cb = ColorbarBase(cax, cmap=grey_cmap, orientation='vertical', norm=mcolors.LogNorm(vmin=0.01, vmax=0.2))
+    cb.ax.set_ylabel('p-value', rotation=270, verticalalignment='baseline')
+    cb.set_ticks([0.01, 0.05, 0.1, 0.2])
+    cb.set_ticklabels([0.01, 0.05, 0.10, 0.20])
+    cb.ax.tick_params(labelsize=8)
+
+    # Legend
+    legend_elements = [
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='w', markersize=8, label='Cluster'),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor=PALETTE[0], markersize=8, label=clusters[0]),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor=PALETTE[1], markersize=8, label=clusters[1]),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor=PALETTE[2], markersize=8, label=clusters[2]),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='w', markersize=8, label='Metric'),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='k', markersize=8, label='Univariate'),
+        Line2D([0], [0], marker='^', color='w', markerfacecolor='k', markersize=8, label='Partial')
+    ]
+    leg = ax.legend(handles=legend_elements, frameon=False, loc='upper left', facecolor='w')
+    for text in leg.get_texts():
+        if text.get_text() in ['Cluster', 'Metric']:
+            text.set_fontweight('bold')
+
+    fig.savefig(FIGURE_DIR / 'pearson_plot.svg', dpi=600)
